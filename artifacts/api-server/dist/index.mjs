@@ -32786,6 +32786,35 @@ async function fetchRaidenTransactions(poolId, limit) {
     return [];
   }
 }
+async function fetchGeckoTrades(poolAddress, limit) {
+  try {
+    const data = await geckoFetch(
+      `/networks/sui-network/pools/${poolAddress}/trades?trade_volume_in_usd_greater_than=0`
+    );
+    return (data.data || []).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+function formatGeckoTrade(trade, pair) {
+  const a = trade.attributes;
+  const isBuy = a.kind === "buy";
+  const amountBase = parseFloat(isBuy ? a.to_token_amount : a.from_token_amount) || 0;
+  const amountQuote = parseFloat(isBuy ? a.from_token_amount : a.to_token_amount) || 0;
+  return {
+    txHash: a.tx_hash,
+    type: isBuy ? "buy" : "sell",
+    pairAddress: pair.pairAddress,
+    baseToken: { address: pair.baseToken.address, name: pair.baseToken.name, symbol: pair.baseToken.symbol, logoUrl: null },
+    quoteToken: { address: pair.quoteToken.address, name: pair.quoteToken.name, symbol: pair.quoteToken.symbol, logoUrl: null },
+    priceUsd: isBuy ? a.price_to_in_usd : a.price_from_in_usd,
+    amountBase: +amountBase.toFixed(4),
+    amountQuote: +amountQuote.toFixed(4),
+    amountUsd: parseFloat(a.volume_in_usd) || 0,
+    maker: a.tx_from_address,
+    timestamp: Math.floor(new Date(a.block_timestamp).getTime() / 1e3)
+  };
+}
 function resolveGeckoParams(resolution) {
   switch (resolution) {
     case "1":
@@ -32917,33 +32946,6 @@ function formatRaidenTx(tx, pair) {
     maker: tx.maker?.address || "",
     timestamp: tx.timestamp || Math.floor(Date.now() / 1e3)
   };
-}
-function generateMock(pair, count) {
-  const now = Math.floor(Date.now() / 1e3);
-  const price = parseFloat(pair.priceUsd || "0.001") || 1e-3;
-  const vol24 = pair.volume?.h24 ?? 1e4;
-  const txCount = (pair.txns?.h24?.buys ?? 50) + (pair.txns?.h24?.sells ?? 50) || 100;
-  const avgUsd = vol24 / txCount;
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz123456789";
-  return Array.from({ length: count }, (_, i) => {
-    const isBuy = Math.random() > 0.45;
-    const amtUsd = Math.max(5, avgUsd * (0.1 + Math.random() * 2));
-    const amtBase = amtUsd / price;
-    const addr = Array.from({ length: 44 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
-    return {
-      txHash: `mock-${pair.pairAddress.slice(0, 8)}-${i}-${Math.random().toString(36).slice(2)}`,
-      type: isBuy ? "buy" : "sell",
-      pairAddress: pair.pairAddress,
-      baseToken: { address: pair.baseToken.address, name: pair.baseToken.name, symbol: pair.baseToken.symbol, logoUrl: null },
-      quoteToken: { address: pair.quoteToken.address, name: pair.quoteToken.name, symbol: pair.quoteToken.symbol, logoUrl: null },
-      priceUsd: pair.priceUsd || "0",
-      amountBase: +amtBase.toFixed(4),
-      amountQuote: +(amtUsd / (["USDC", "USDT", "BUCK"].includes(pair.quoteToken.symbol) ? 1 : parseFloat(pair.priceUsd || "1") || 1)).toFixed(4),
-      amountUsd: +amtUsd.toFixed(2),
-      maker: addr,
-      timestamp: now - Math.floor(Math.random() * 3600)
-    };
-  });
 }
 router2.get("/tokens", async (req, res) => {
   try {
@@ -33097,33 +33099,43 @@ router2.get("/transactions", async (req, res) => {
     const limit = Math.min(parseInt(req.query.limit || "50"), 100);
     if (pairAddress) {
       const pairs = await fetchAllPairs().catch(() => []);
-      const found = pairs.find((p) => (p.pairAddress || "").toLowerCase() === pairAddress.toLowerCase());
+      let found = pairs.find((p) => (p.pairAddress || "").toLowerCase() === pairAddress.toLowerCase());
+      if (!found) {
+        try {
+          const direct = await raidenFetch(`/pairs/${pairAddress}`);
+          if (direct?.poolId) found = formatRaidenPair(direct);
+        } catch {
+        }
+      }
+      if (!found) {
+        try {
+          const geckoData = await geckoFetch(`/networks/sui-network/pools/${pairAddress}?include=base_token,quote_token`);
+          if (geckoData?.data) found = formatGeckoPair(geckoData.data, geckoData.included || []);
+        } catch {
+        }
+      }
       if (found) {
         const raidenTxs = await fetchRaidenTransactions(pairAddress, limit);
-        if (raidenTxs.length >= 5) {
+        if (raidenTxs.length > 0) {
           res.json(raidenTxs.map((tx) => formatRaidenTx(tx, found)));
+          return;
+        }
+        const geckoTrades = await fetchGeckoTrades(pairAddress, limit);
+        if (geckoTrades.length > 0) {
+          res.json(geckoTrades.map((t) => formatGeckoTrade(t, found)));
           return;
         }
         if (found.dexId === "cetus") {
           const events = await fetchRecentCetusEvents();
           const realTxns = events.map((ev) => parseCetusEvent(ev, found)).filter(Boolean).slice(0, limit);
-          if (realTxns.length >= 3) {
-            res.json(realTxns);
-            return;
-          }
-          const mock = generateMock(found, limit - realTxns.length);
-          res.json([...realTxns, ...mock].sort((a, b) => b.timestamp - a.timestamp).slice(0, limit));
+          res.json(realTxns);
           return;
         }
-        res.json(generateMock(found, limit));
+        res.json([]);
         return;
       }
     }
-    const trending = await fetchAllPairs().catch(() => []);
-    const top = trending.slice(0, 5);
-    const txns = top.flatMap((p) => generateMock(p, Math.ceil(limit / Math.max(top.length, 1))));
-    txns.sort((a, b) => b.timestamp - a.timestamp);
-    res.json(txns.slice(0, limit));
+    res.json([]);
   } catch (err) {
     req.log.error({ err }, "Failed to fetch transactions");
     res.status(500).json({ error: err.message });

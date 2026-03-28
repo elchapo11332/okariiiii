@@ -455,6 +455,53 @@ async function fetchRaidenTransactions(poolId: string, limit: number): Promise<u
   }
 }
 
+interface GeckoTrade {
+  attributes: {
+    tx_hash: string;
+    tx_from_address: string;
+    from_token_amount: string;
+    to_token_amount: string;
+    price_from_in_usd: string;
+    price_to_in_usd: string;
+    block_timestamp: string;
+    kind: string;
+    volume_in_usd: string;
+    from_token_address: string;
+    to_token_address: string;
+  };
+}
+
+async function fetchGeckoTrades(poolAddress: string, limit: number): Promise<GeckoTrade[]> {
+  try {
+    const data = await geckoFetch(
+      `/networks/sui-network/pools/${poolAddress}/trades?trade_volume_in_usd_greater_than=0`
+    ) as { data?: GeckoTrade[] };
+    return (data.data || []).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+function formatGeckoTrade(trade: GeckoTrade, pair: Pair) {
+  const a = trade.attributes;
+  const isBuy = a.kind === "buy";
+  const amountBase = parseFloat(isBuy ? a.to_token_amount : a.from_token_amount) || 0;
+  const amountQuote = parseFloat(isBuy ? a.from_token_amount : a.to_token_amount) || 0;
+  return {
+    txHash: a.tx_hash,
+    type: isBuy ? "buy" : "sell",
+    pairAddress: pair.pairAddress,
+    baseToken: { address: pair.baseToken.address, name: pair.baseToken.name, symbol: pair.baseToken.symbol, logoUrl: null },
+    quoteToken: { address: pair.quoteToken.address, name: pair.quoteToken.name, symbol: pair.quoteToken.symbol, logoUrl: null },
+    priceUsd: isBuy ? a.price_to_in_usd : a.price_from_in_usd,
+    amountBase: +amountBase.toFixed(4),
+    amountQuote: +amountQuote.toFixed(4),
+    amountUsd: parseFloat(a.volume_in_usd) || 0,
+    maker: a.tx_from_address,
+    timestamp: Math.floor(new Date(a.block_timestamp).getTime() / 1000),
+  };
+}
+
 function resolveGeckoParams(resolution: string) {
   switch (resolution) {
     case "1": return { timeframe: "minute", aggregate: 1 };
@@ -759,30 +806,47 @@ router.get("/transactions", async (req, res) => {
     const limit = Math.min(parseInt((req.query.limit as string) || "50"), 100);
     if (pairAddress) {
       const pairs = await fetchAllPairs().catch(() => []);
-      const found = pairs.find((p) => (p.pairAddress || "").toLowerCase() === pairAddress.toLowerCase());
+      let found: Pair | undefined = pairs.find((p) => (p.pairAddress || "").toLowerCase() === pairAddress.toLowerCase());
+      // If not in the main list, try direct lookups
+      if (!found) {
+        try {
+          const direct = await raidenFetch(`/pairs/${pairAddress}`) as Record<string, unknown>;
+          if (direct?.poolId) found = formatRaidenPair(direct);
+        } catch { /* ignore */ }
+      }
+      if (!found) {
+        try {
+          const geckoData = await geckoFetch(`/networks/sui-network/pools/${pairAddress}?include=base_token,quote_token`) as { data?: Record<string, unknown>; included?: Record<string, unknown>[] };
+          if (geckoData?.data) found = formatGeckoPair(geckoData.data, geckoData.included || []);
+        } catch { /* ignore */ }
+      }
       if (found) {
+        // 1. Try Raiden (RaidenX pools)
         const raidenTxs = await fetchRaidenTransactions(pairAddress, limit);
-        if (raidenTxs.length >= 5) {
+        if (raidenTxs.length > 0) {
           res.json((raidenTxs as Record<string, unknown>[]).map((tx) => formatRaidenTx(tx, found)));
           return;
         }
+        // 2. Try GeckoTerminal real trades
+        const geckoTrades = await fetchGeckoTrades(pairAddress, limit);
+        if (geckoTrades.length > 0) {
+          res.json(geckoTrades.map((t) => formatGeckoTrade(t, found)));
+          return;
+        }
+        // 3. Try Cetus on-chain events as last resort
         if (found.dexId === "cetus") {
           const events = await fetchRecentCetusEvents();
           const realTxns = (events as CetusEvent[]).map((ev) => parseCetusEvent(ev, found)).filter(Boolean).slice(0, limit);
-          if (realTxns.length >= 3) { res.json(realTxns); return; }
-          const mock = generateMock(found, limit - realTxns.length);
-          res.json([...realTxns, ...mock].sort((a, b) => b!.timestamp - a!.timestamp).slice(0, limit));
+          res.json(realTxns);
           return;
         }
-        res.json(generateMock(found, limit));
+        // No real data available
+        res.json([]);
         return;
       }
     }
-    const trending = await fetchAllPairs().catch(() => []);
-    const top = trending.slice(0, 5);
-    const txns = top.flatMap((p) => generateMock(p, Math.ceil(limit / Math.max(top.length, 1))));
-    txns.sort((a, b) => b.timestamp - a.timestamp);
-    res.json(txns.slice(0, limit));
+    // No pairAddress — return empty list
+    res.json([]);
   } catch (err) {
     req.log.error({ err }, "Failed to fetch transactions");
     res.status(500).json({ error: (err as Error).message });
