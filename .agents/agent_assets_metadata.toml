@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "Ee99xYuqpq6NezsKFaF5d"
+uri = "file://cf-dist.tar.gz"
+type = "unspecified"
+title = "SUI DEX Dist (Cloudflare)"
