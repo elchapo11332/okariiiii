@@ -1,0 +1,43 @@
+modules = ["nodejs-20"]
+[agent]
+expertMode = true
+
+[nix]
+channel = "stable-25_05"
+
+[workflows]
+runButton = "Project"
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Start application"
+
+[[workflows.workflow]]
+name = "Start application"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "bash start.sh"
+waitForPort = 5000
+
+[workflows.workflow.metadata]
+outputType = "webview"
+
+[[ports]]
+localPort = 3000
+externalPort = 3000
+
+[[ports]]
+localPort = 5000
+externalPort = 80
+
+[deployment]
+deploymentTarget = "autoscale"
+run = ["bash", "-c", "export PORT=5000 && export API_PORT=3000 && export BASE_PATH=/ && export NODE_ENV=production && cd artifacts/api-server && PORT=$API_PORT node --enable-source-maps ./dist/index.mjs & cd /home/runner/workspace && PORT=$PORT BASE_PATH=$BASE_PATH pnpm --filter @workspace/sui-dex run serve"]
+build = ["bash", "-c", "pnpm run build"]
