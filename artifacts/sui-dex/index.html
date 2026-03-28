@@ -669,11 +669,9 @@
           }
         });
 
-        var SUI_ADDR = '0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI';
         var cetusUrl = baseAddr
-          ? 'https://app.cetus.zone/swap?from=' + encodeURIComponent(SUI_ADDR) + '&to=' + encodeURIComponent(baseAddr)
+          ? 'https://app.cetus.zone/swap/0x2::sui::SUI/' + baseAddr
           : 'https://app.cetus.zone/swap';
-        if (pairAddr) cetusUrl += (cetusUrl.indexOf('?') === -1 ? '?' : '&') + 'poolAddress=' + encodeURIComponent(pairAddr);
 
         var wrap = document.createElement('div');
         wrap.id = 'ads-featured-wrap';
@@ -1141,14 +1139,11 @@
       }
 
       function buildTradeUrl(p) {
-        var SUI_ADDR = '0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI';
         if (p.raidenSlug) {
           return 'https://www.raidenx.io/' + p.raidenSlug;
         }
         var baseAddr = p.baseToken && p.baseToken.address ? p.baseToken.address : '';
-        var cetusUrl = 'https://app.cetus.zone/swap?from=' + encodeURIComponent(SUI_ADDR) + '&to=' + encodeURIComponent(baseAddr);
-        if (p.pairAddress) cetusUrl += '&poolAddress=' + encodeURIComponent(p.pairAddress);
-        return cetusUrl;
+        return 'https://app.cetus.zone/swap/0x2::sui::SUI/' + baseAddr;
       }
 
       function injectNewPairsPage() {
